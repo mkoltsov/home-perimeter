@@ -6,7 +6,6 @@ docker build --platform linux/amd64 --tag home-perimeter:ci \
   --label "org.opencontainers.image.revision=$GITHUB_SHA" .
 
 docker run --detach --name home-perimeter-ci --network none --read-only \
-  --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m \
   --cap-drop ALL --security-opt=no-new-privileges \
   --cpus 0.25 --memory 128m --pids-limit 32 home-perimeter:ci
 trap 'docker rm -f home-perimeter-ci >/dev/null' EXIT
