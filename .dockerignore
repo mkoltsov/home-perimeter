@@ -1,0 +1,7 @@
+**
+!Dockerfile
+!.dockerignore
+!home_perimeter/
+!home_perimeter/**
+**/__pycache__/
+**/*.pyc

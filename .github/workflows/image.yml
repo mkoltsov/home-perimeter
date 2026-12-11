@@ -1,0 +1,82 @@
+name: Scanner checks and image release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    name: Replay and amd64 image smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Unit tests and synthetic replay
+        run: |
+          python -m unittest discover -s tests -v
+          python -m home_perimeter replay
+      - name: Build amd64 image and test the restricted runtime
+        run: bash .github/scripts/build-image.sh
+
+  publish:
+    name: Publish tested image to GHCR
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.repository == 'mkoltsov/home-perimeter'
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: home-perimeter-ghcr-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test the exact image for publication
+        id: image
+        run: |
+          bash .github/scripts/build-image.sh
+          image_id="$(docker image inspect --format '{{.Id}}' home-perimeter:ci)"
+          [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' home-perimeter:ci)" == "linux/amd64" ]]
+          [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' home-perimeter:ci)" == "$GITHUB_SHA" ]]
+          printf 'id=%s\n' "$image_id" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish and verify the immutable reference
+        env:
+          EXPECTED_ID: ${{ steps.image.outputs.id }}
+        run: |
+          repository=ghcr.io/mkoltsov/home-perimeter
+          tag="$repository:sha-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker image tag home-perimeter:ci "$tag"
+          docker image push "$tag" | tee push-result.txt
+          digest="$(awk '/digest: sha256:/ { for (i = 1; i < NF; i++) if ($i == "digest:") print $(i + 1) }' push-result.txt)"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          reference="$repository@$digest"
+          docker image pull "$reference"
+          [[ "$(docker image inspect --format '{{.Id}}' "$reference")" == "$EXPECTED_ID" ]]
+          printf 'Source commit `%s`\n\nImage `%s`\n\nRetention tag `%s`\n' \
+            "$GITHUB_SHA" "$reference" "$tag" >> "$GITHUB_STEP_SUMMARY"
