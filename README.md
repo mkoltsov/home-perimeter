@@ -34,7 +34,17 @@ the input to the separate, bounded host publisher when telemetry is approved.
 Pull requests and pushes to `main` run synthetic checks, build an amd64 image,
 and exercise its health endpoints in a constrained container on a GitHub-hosted
 runner. Once `main` has the required protections and review, manually dispatch
-**Scanner checks and image release** against `main`. The publish job builds and
+**Scanner checks and image release** against `main` or push a new annotated
+`perimeter-release-*` tag on the current `main` commit:
+
+```sh
+git fetch origin main
+git tag -a perimeter-release-002 -m 'Publish perimeter release 002' FETCH_HEAD
+git push origin refs/tags/perimeter-release-002
+```
+
+Tag releases verify the remote tag and protected `main` before the build and
+again just before the registry push. The publish job builds and
 tests its image on the same runner, then verifies the GHCR digest by pulling it
 and comparing the image ID. It also retrieves the public manifest with an
 anonymous pull token and verifies the manifest bytes against that digest. The

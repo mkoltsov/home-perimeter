@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+source_commit="${SOURCE_COMMIT:-$GITHUB_SHA}"
+[[ "$source_commit" =~ ^[a-f0-9]{40}$ ]]
 docker build --platform linux/amd64 --tag home-perimeter:ci \
   --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
-  --label "org.opencontainers.image.revision=$GITHUB_SHA" .
+  --label "org.opencontainers.image.revision=$source_commit" .
 
 docker run --detach --name home-perimeter-ci --network none --read-only \
   --cap-drop ALL --security-opt=no-new-privileges \
