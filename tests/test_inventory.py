@@ -25,6 +25,24 @@ NOW = 1_800_000_000
 
 
 class NormalizeInventory(unittest.TestCase):
+    def test_only_unique_online_valid_router_subject_absent_from_baseline_is_candidate(self):
+        policy = Policy({}, {"test-station": (KNOWN_ID, "trusted")}, set(), {})
+        online = lambda mac, address="10.246.0.20": {"mac": mac, "online": True, "ip": address}
+        previous = inventory._subject(KEY, UNREVIEWED_MAC)
+        candidate = "02:01:01:01:01:01"
+        duplicate = "02:01:01:01:01:02"
+        invalid = "02:01:01:01:01:03"
+        offline = "02:01:01:01:01:04"
+        cached = "02:01:01:01:01:05"
+        router = [online(KNOWN_MAC), online(UNREVIEWED_MAC), online(candidate), online(duplicate), online(duplicate),
+                  online(invalid, "bad-ip"), {**online(offline), "online": False}]
+        rows = inventory.inventory_records(router, [{"lladdr": cached}], KEY, policy, TRUSTED, frozenset({previous}))
+        by_subject = {row["subject"]: row for row in rows}
+        self.assertEqual({subject for subject, row in by_subject.items() if row["observed"] == "present"},
+                         {KNOWN_ID, inventory._subject(KEY, candidate)})
+        for mac in (UNREVIEWED_MAC, duplicate, invalid, offline, cached):
+            self.assertEqual(by_subject[inventory._subject(KEY, mac)]["observed"], "unassessed")
+
     def test_known_live_and_passive_observations_are_distinct(self):
         policy = Policy({}, {"test-station": (KNOWN_ID, "trusted")}, set(), {})
         router = [
@@ -103,6 +121,18 @@ class RouterBoundary(unittest.TestCase):
         self.assertEqual(len(traced), 4)
 
 
+class ObservedBaseline(unittest.TestCase):
+    def test_rejects_future_invalid_timestamps_duplicates_and_unknown_fields(self):
+        valid = {"version": 1, "observed_at": inventory._utc(NOW - 20), "subjects": [KNOWN_ID]}
+        self.assertEqual(inventory.read_observed_baseline(json.dumps(valid).encode(), NOW), frozenset({KNOWN_ID}))
+        for changes in ({"version": True}, {"extra": 1}, {"subjects": [KNOWN_ID, KNOWN_ID]},
+                        {"subjects": ["not-a-private-pseudonym"]}, {"subjects": [KNOWN_ID] * 257},
+                        {"observed_at": inventory._utc(NOW + 1)}, {"observed_at": "2026-02-30T00:00:00Z"}):
+            with self.subTest(fields=tuple(changes)):
+                with self.assertRaises(inventory.InvalidInput):
+                    inventory.read_observed_baseline(json.dumps({**valid, **changes}).encode(), NOW)
+
+
 class HostInventory(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -169,6 +199,32 @@ class HostInventory(unittest.TestCase):
         self.assertEqual(self.report()["sources"]["inventory"]["status"], "auth_error")
         self.assertTrue((self.textfiles / "home_perimeter.prom").is_file())
         self.assertEqual((self.pilot / "observation.json").read_bytes(), self.manual_bytes)
+
+    def test_supervised_baseline_emits_only_one_new_device_finding(self):
+        baseline_subject = inventory._subject(KEY, UNREVIEWED_MAC)
+        new_mac = "02:01:01:01:01:01"
+        new_subject = inventory._subject(KEY, new_mac)
+        baseline = json.dumps({"version": 1, "observed_at": inventory._utc(NOW - 20),
+                               "subjects": [KNOWN_ID, baseline_subject]}).encode()
+        self.write("inventory-observed-baseline.json", baseline)
+        router = [{"mac": mac, "online": True, "ip": f"10.246.0.{index}"}
+                  for index, mac in enumerate((KNOWN_MAC, UNREVIEWED_MAC, new_mac), 2)]
+        with patch.object(inventory, "_collect_router", return_value=router), patch.object(inventory, "_collect_neighbors", return_value=[]):
+            self.assertEqual(self.run_quietly(), 0)
+        findings = self.report()["findings"]
+        self.assertEqual([(item["kind"], item["subject"]) for item in findings], [("new_device", new_subject)])
+        aggregate = (self.textfiles / "home_perimeter.prom").read_text()
+        self.assertIn('home_perimeter_findings{kind="new_device"} 1\n', aggregate)
+        self.assertNotIn(new_subject, aggregate)
+        self.assertEqual((self.pilot / "inventory-observed-baseline.json").read_bytes(), baseline)
+
+    def test_bad_baseline_blocks_collection_before_router_authentication(self):
+        self.write("inventory-observed-baseline.json", b'{"version":1,"subjects":[]}')
+        with patch.object(inventory, "_collect_router") as router:
+            with self.assertRaises(inventory.InvalidInput):
+                self.run_quietly()
+        router.assert_not_called()
+        self.assertFalse((self.textfiles / "home_perimeter.prom").exists())
 
     def test_other_scanner_writer_prevents_even_router_authentication(self):
         with host_database(self.pilot / "state"), patch.object(inventory, "_collect_router") as router:

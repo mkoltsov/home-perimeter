@@ -42,4 +42,10 @@ Each record has a `check`, a `scope` for the path or sensor, a `subject` for the
 
 The private report includes the evaluated path or device, its source, outcome, observation time, last import attempt, last complete observation, and freshness requirement. A clear outcome applies to the reported scope at its timestamp. Coverage tracks the records presented for that source. Unknown devices, incomplete paths, or unsupported sensors need either a scoped `unassessed` record or a coverage issue. An omitted inventory device does not prove absence.
 
+### Optional inventory observation baseline
+
+For scheduled inventory, the operator can stage `inventory-observed-baseline.json` in the private pilot directory. Use an owner-only file with exactly `version` set to `1`, a UTC whole-second RFC 3339 `observed_at` timestamp, and `subjects` containing up to 256 unique `device-` pseudonyms with 20 lowercase hexadecimal characters. Use the pilot's existing identity key and a reviewed set of identifiers from a supervised router observation. The scheduler leaves this file untouched.
+
+The baseline records what has been seen. Device approval remains in the owner policy. An unfamiliar identity creates a `new_device` finding only when it appears once in the authenticated router list as online with a valid IP address and falls outside the observed baseline. Previously observed identities awaiting review, duplicate rows, offline rows, and passive-only neighbors stay unassessed. With the baseline file absent, unfamiliar identities stay unassessed. The aggregate reports counts without device identifiers.
+
 Open findings clear after two distinct fresh complete observations that confirm the same subject and scope. A missing or failed source preserves its open findings and reports a coverage issue. The owner-only SQLite file stores current findings and up to 32 recent source snapshots for no more than 30 days. A separate bounded publisher reads the atomic `aggregate.prom` staging file. Only fixed source and finding category labels, counts, coverage flags and timestamps cross that interface. The private JSON report and database stay on the collector host.

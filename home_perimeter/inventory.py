@@ -25,7 +25,7 @@ from urllib.parse import urlsplit
 
 from .__main__ import RunDeadline, _deadline
 from .engine import _utc, analyze, publish_private_outputs
-from .model import MAX_JSON_BYTES, MAX_RECORDS, InvalidInput, Policy, load_json, read_policy, read_snapshots
+from .model import MAX_JSON_BYTES, MAX_RECORDS, InvalidInput, Policy, _timestamp, load_json, read_policy, read_snapshots
 from .publisher import publish
 from .storage import WriterBusy, host_database, read_file
 
@@ -33,6 +33,7 @@ from .storage import WriterBusy, host_database, read_file
 PRIVATE_IPV4 = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 MAC = re.compile(r"[a-fA-F0-9]{2}(?::[a-fA-F0-9]{2}){5}", re.ASCII)
 INTERFACE = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,14}", re.ASCII)
+DEVICE_SUBJECT = re.compile(r"device-[a-f0-9]{20}", re.ASCII)
 
 
 class InventoryFailure(RuntimeError):
@@ -196,13 +197,30 @@ def _subject(key: bytes, value: object) -> str | None:
     return "device-" + hmac.new(key, canonical.encode("ascii"), hashlib.sha256).hexdigest()[:20]
 
 
-def _zone(value: object, trusted_cidr: ipaddress.IPv4Network) -> str:
+def _client_ip(value: object) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     if not isinstance(value, str):
-        return "unknown"
+        return None
     try:
-        return "trusted" if ipaddress.ip_address(value) in trusted_cidr else "unknown"
+        address = ipaddress.ip_address(value)
     except ValueError:
-        return "unknown"
+        return None
+    if address.is_unspecified or address.is_multicast or address.is_loopback:
+        return None
+    return address
+
+
+def read_observed_baseline(raw: bytes, now: int) -> frozenset[str]:
+    document = load_json(raw)
+    if (not isinstance(document, dict) or document.keys() != {"version", "observed_at", "subjects"}
+            or type(document["version"]) is not int or document["version"] != 1):
+        raise InvalidInput("observed_inventory_baseline_invalid")
+    _timestamp(document["observed_at"], now)
+    subjects = document["subjects"]
+    if (not isinstance(subjects, list) or len(subjects) > MAX_RECORDS
+            or not all(isinstance(subject, str) and DEVICE_SUBJECT.fullmatch(subject) for subject in subjects)
+            or len(set(subjects)) != len(subjects)):
+        raise InvalidInput("observed_inventory_baseline_subjects_invalid")
+    return frozenset(subjects)
 
 
 def _record(scope: str, subject: str, observed: str, zone: str) -> dict:
@@ -210,7 +228,7 @@ def _record(scope: str, subject: str, observed: str, zone: str) -> dict:
 
 
 def inventory_records(router: list, neighbors: list, key: bytes, policy: Policy,
-                      trusted_cidr: ipaddress.IPv4Network) -> list[dict]:
+                      trusted_cidr: ipaddress.IPv4Network, baseline: frozenset[str] | None = None) -> list[dict]:
     known = {subject for subject, _zone_name in policy.assets.values()}
     records = {}
     discarded_router_records = False
@@ -220,12 +238,13 @@ def inventory_records(router: list, neighbors: list, key: bytes, policy: Policy,
             discarded_router_records = True
             continue
         online = row.get("online") is True
-        zone = _zone(row.get("ip"), trusted_cidr) if online else "unknown"
-        observed = "present" if online and subject in known else "unassessed"
-        item = _record("router-inventory", subject, observed, zone)
-        if subject in records and records[subject] != item:
-            item = _record("router-inventory", subject, "unassessed", "unknown")
-        records[subject] = item
+        address = _client_ip(row.get("ip")) if online else None
+        zone = "trusted" if address is not None and address in trusted_cidr else "unknown"
+        new_device = baseline is not None and subject not in baseline and address is not None
+        observed = "present" if online and (subject in known or new_device) else "unassessed"
+        if subject in records:
+            observed, zone = "unassessed", "unknown"
+        records[subject] = _record("router-inventory", subject, observed, zone)
     for row in neighbors:
         if not isinstance(row, dict):
             continue
@@ -253,12 +272,20 @@ def run_inventory(settings: Settings) -> int:
             if len(key) != 32:
                 raise InvalidInput("invalid_inventory_identity_key_size")
             raw = read_file(settings.pilot_dir / "observation.json")
-            read_snapshots(raw, int(time.time()))
+            now = int(time.time())
+            read_snapshots(raw, now)
             observations = load_json(raw)
+            baseline_path = settings.pilot_dir / "inventory-observed-baseline.json"
+            try:
+                baseline_data = read_file(baseline_path)
+            except FileNotFoundError:
+                baseline = None
+            else:
+                baseline = read_observed_baseline(baseline_data, now)
             try:
                 router = _collect_router(settings)
                 neighbors = _collect_neighbors(settings.interface, 4) + _collect_neighbors(settings.interface, 6)
-                records = inventory_records(router, neighbors, key, policy, settings.trusted_cidr)
+                records = inventory_records(router, neighbors, key, policy, settings.trusted_cidr, baseline)
                 collected = int(time.time())
                 snapshot = {"status": "complete", "attempted_at": _utc(collected), "observed_at": _utc(collected),
                             "records": records}
