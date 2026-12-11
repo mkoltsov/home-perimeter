@@ -36,13 +36,13 @@ and exercise its health endpoints in a constrained container on a GitHub-hosted
 runner. Once `main` has the required protections and review, manually dispatch
 **Scanner checks and image release** against `main`. The publish job builds and
 tests its image on the same runner, then verifies the GHCR digest by pulling it
-and comparing the image ID. The run summary records the source commit, immutable
-digest and retention tag.
+and comparing the image ID. It also retrieves the public manifest with an
+anonymous pull token and verifies the manifest bytes against that digest. The
+run summary records the source commit, immutable digest and retention tag.
 
-The source repositories are public. Keep the GHCR package private and verify its
-visibility after the first release. In package settings, manage access separately
-from the public source repository, grant this repository write access under
-**Manage Actions access**, and grant pull access only to the deployment identity.
+The source repositories and GHCR package are public. The t640 workload uses the
+immutable image reference without a registry credential. The publication job
+uses its scoped GitHub Actions token for registry writes.
 
 In the configuration repository, open a reviewed PR for the digest from the
 successful run. Argo CD syncs the reviewed configuration revision manually.

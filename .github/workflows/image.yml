@@ -78,5 +78,6 @@ jobs:
           reference="$repository@$digest"
           docker image pull "$reference"
           [[ "$(docker image inspect --format '{{.Id}}' "$reference")" == "$EXPECTED_ID" ]]
+          python3 .github/scripts/check-public-manifest.py "$digest"
           printf 'Source commit `%s`\n\nImage `%s`\n\nRetention tag `%s`\n' \
             "$GITHUB_SHA" "$reference" "$tag" >> "$GITHUB_STEP_SUMMARY"
